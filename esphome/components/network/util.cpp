@@ -50,10 +50,35 @@ void fill_ip6_addresses(esp_netif_t *netif, IPAddresses &addresses) {
 // The order of the components is important: WiFi should come after any possible main interfaces (it may be used as
 // an AP that uses a previous interface for NAT).
 
+#ifdef NETWORK_EXTERNAL_INTERFACE_COUNT
+namespace detail {
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+StaticVector<ExternalNetworkInterface *, NETWORK_EXTERNAL_INTERFACE_COUNT> external_interfaces;
+}  // namespace detail
+
+void register_external_interface(ExternalNetworkInterface *iface) {
+  if (iface == nullptr || detail::external_interfaces.size() >= NETWORK_EXTERNAL_INTERFACE_COUNT)
+    return;
+  for (auto *existing : detail::external_interfaces) {
+    if (existing == iface)
+      return;
+  }
+  detail::external_interfaces.push_back(iface);
+}
+#endif
+
 bool is_disabled() {
   // The network is disabled only when every configured interface with a
   // disable() lifecycle is disabled; one enabled interface means traffic can flow.
   bool disabled = false;
+#ifdef NETWORK_EXTERNAL_INTERFACE_COUNT
+  for (auto *iface : detail::external_interfaces) {
+    if (!iface->is_disabled())
+      return false;
+    disabled = true;
+  }
+#endif
+
 #ifdef USE_MODEM
   if (modem::global_modem_component != nullptr) {
     if (!modem::global_modem_component->is_disabled())
@@ -86,6 +111,13 @@ const char *get_use_address_to(std::span<char, USE_ADDRESS_BUFFER_SIZE> buf) {
   // wifi ahead of the fixed ethernet-first order below; an ethernet-first list already
   // matches that order, so no define exists for it.
   const char *addr = nullptr;
+#ifdef NETWORK_EXTERNAL_INTERFACE_COUNT
+  for (auto *iface : detail::external_interfaces) {
+    addr = iface->get_use_address();
+    if (addr != nullptr && addr[0] != '\0')
+      return addr;
+  }
+#endif
 #if defined(USE_NETWORK_PRIMARY_INTERFACE_WIFI) && defined(USE_WIFI)
   addr = wifi::global_wifi_component->get_use_address();
 #elif defined(USE_ETHERNET)
@@ -110,6 +142,15 @@ network::IPAddresses get_ip_addresses() {
   // With a wifi-first network: priority: list, prefer wifi while it has a valid IP;
   // otherwise fall through to the fixed ethernet-first order below. Selection based
   // on the runtime-active interface is a planned follow-up.
+#ifdef NETWORK_EXTERNAL_INTERFACE_COUNT
+  for (auto *iface : detail::external_interfaces) {
+    if (iface->is_connected())
+      return iface->get_ip_addresses();
+  }
+  if (!detail::external_interfaces.empty())
+    return detail::external_interfaces[0]->get_ip_addresses();
+#endif
+
 #if defined(USE_NETWORK_PRIMARY_INTERFACE_WIFI) && defined(USE_WIFI)
   if (wifi::global_wifi_component != nullptr) {
     auto ips = wifi::global_wifi_component->get_ip_addresses();

@@ -63,6 +63,7 @@ class NetworkData:
     require_ipv4: set[str] = field(default_factory=set)
     require_ipv6: set[str] = field(default_factory=set)
     request_ipv4_off: set[str] = field(default_factory=set)
+    external_interfaces: set[str] = field(default_factory=set)
 
 
 # Network priority tracking infrastructure
@@ -115,10 +116,18 @@ if (
 
 network_ns = cg.esphome_ns.namespace("network")
 NetworkComponent = network_ns.class_("NetworkComponent", cg.Component)
+ExternalNetworkInterface = network_ns.class_("ExternalNetworkInterface")
 
 _request_active_interface_listener_slot = cg.slot_counter(
     "NETWORK_ACTIVE_INTERFACE_LISTENER_COUNT"
 )
+_request_external_interface_slot = cg.slot_counter("NETWORK_EXTERNAL_INTERFACE_COUNT")
+
+
+def register_external_interface(var: cg.MockObj) -> None:
+    """Register an ExternalNetworkInterface instance with the network subsystem."""
+    _request_external_interface_slot()
+    cg.add(network_ns.register_external_interface(var))
 
 
 def has_active_interface() -> bool:
@@ -309,6 +318,13 @@ def request_ipv4_off(name: str) -> Callable[[ConfigType], ConfigType]:
     return _ip_request(lambda data: data.request_ipv4_off.add(name))
 
 
+def register_external_interface_type(
+    name: str,
+) -> Callable[[ConfigType], ConfigType]:
+    """Return a validator declaring that component `name` brings up an external network interface."""
+    return _ip_request(lambda data: data.external_interfaces.add(name))
+
+
 def get_network_priority(iface: str) -> float | None:
     """Get the setup priority for the given network interface type.
 
@@ -366,7 +382,7 @@ def configured_interfaces() -> frozenset[str]:
 
     Any ``wifi:`` block brings up the station interface, plus the access point when it has ``ap:``.
     """
-    interfaces: set[str] = set()
+    interfaces: set[str] = set(_get_data().external_interfaces)
     if (wifi_config := CORE.config.get(CONF_WIFI)) is not None:
         interfaces.add(INTERFACE_WIFI_STA)
         if CONF_AP in wifi_config:
@@ -478,10 +494,11 @@ def _final_validate(config: ConfigType) -> None:
         CONF_ENABLE_IPV4,
         "IPv4",
         data.require_ipv4,
-        # Wi-Fi and Ethernet keep IPv4 unless the config turns it off explicitly
+        # Wi-Fi, Ethernet, and external network interfaces keep IPv4 unless the config turns it off explicitly
         default=not data.request_ipv4_off
         or CONF_WIFI in full_config
-        or CONF_ETHERNET in full_config,
+        or CONF_ETHERNET in full_config
+        or bool(data.external_interfaces),
     )
 
     if not config[CONF_ENABLE_IPV4] and not config[CONF_ENABLE_IPV6]:

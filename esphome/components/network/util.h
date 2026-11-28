@@ -29,6 +29,27 @@ namespace esphome::network {
 void fill_ip6_addresses(esp_netif_t *netif, IPAddresses &addresses);
 #endif
 
+#ifdef NETWORK_EXTERNAL_INTERFACE_COUNT
+/// Pluggable interface for external network transports to participate in
+/// connectivity checks, IP reporting, and address resolution.
+class ExternalNetworkInterface {
+ public:
+  virtual ~ExternalNetworkInterface() = default;
+  virtual bool is_connected() const = 0;
+  virtual bool is_disabled() const { return false; }
+  virtual IPAddresses get_ip_addresses() = 0;
+  virtual const char *get_use_address() const { return nullptr; }
+};
+
+namespace detail {
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+extern StaticVector<ExternalNetworkInterface *, NETWORK_EXTERNAL_INTERFACE_COUNT> external_interfaces;
+}  // namespace detail
+
+/// Register an ExternalNetworkInterface instance with the network subsystem (idempotent).
+void register_external_interface(ExternalNetworkInterface *iface);
+#endif
+
 // The order of the components is important: WiFi should come after any possible main interfaces (it may be used as
 // an AP that uses a previous interface for NAT).
 
@@ -37,6 +58,13 @@ ESPHOME_ALWAYS_INLINE inline bool is_connected() {
   // With a single interface enabled the checks below collapse to `if (x) return true; return false;`, which
   // clang-tidy wants folded into one return. Keep the per-interface form so every enabled interface is checked.
   // NOLINTBEGIN(readability-simplify-boolean-expr)
+#ifdef NETWORK_EXTERNAL_INTERFACE_COUNT
+  for (auto *iface : detail::external_interfaces) {
+    if (iface->is_connected())
+      return true;
+  }
+#endif
+
 #ifdef USE_ETHERNET
   if (ethernet::global_eth_component != nullptr && ethernet::global_eth_component->is_connected())
     return true;
@@ -59,7 +87,12 @@ ESPHOME_ALWAYS_INLINE inline bool is_connected() {
 #endif
 
 #ifdef USE_HOST
+#ifdef NETWORK_EXTERNAL_INTERFACE_COUNT
+  if (detail::external_interfaces.empty())
+    return true;  // Assume it's connected when no external interface is registered
+#else
   return true;  // Assume it's connected
+#endif
 #endif
   return false;
   // NOLINTEND(readability-simplify-boolean-expr)
