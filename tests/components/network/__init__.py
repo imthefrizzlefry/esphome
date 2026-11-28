@@ -9,5 +9,6 @@ def override_manifest(manifest: ComponentManifestOverride) -> None:
     async def to_code_testing(config):
         await real_to_code(config)
         cg.add_define("USE_NETWORK_IPV6", True)
+        cg.add_define("NETWORK_EXTERNAL_INTERFACE_COUNT", 2)
 
     manifest.to_code = to_code_testing

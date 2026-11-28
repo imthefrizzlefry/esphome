@@ -15,6 +15,8 @@ from esphome.components.network import (
     _final_validate,
     _get_data,
     configured_interfaces,
+    register_external_interface,
+    register_external_interface_type,
     request_ipv4_off,
     require_ipv4,
     require_ipv6,
@@ -274,3 +276,82 @@ def test_nrf52_tcp_only_with_a_tcp_user(
     assert prj_conf["CONFIG_NET_TCP"][0] is tcp
     assert ("CONFIG_NET_TCP_MAX_SEND_WINDOW_SIZE" in prj_conf) is tcp
     assert ("CONFIG_NET_BUF_TX_COUNT" in prj_conf) is tcp
+
+
+@pytest.mark.parametrize("name", ["ext_eth", "ext_radio"])
+def test_register_external_interface_type_records_name(name: str) -> None:
+    """register_external_interface_type() returns the config unchanged and records the interface."""
+    config = {"id": name}
+    validator = register_external_interface_type(name)
+    assert validator(config) is config
+    assert name in _get_data().external_interfaces
+
+
+@pytest.mark.parametrize(
+    ("external", "config", "expected"),
+    [
+        (["ext_eth"], {}, {"ext_eth"}),
+        (
+            ["ext_eth"],
+            {"wifi": {"networks": []}},
+            {"ext_eth", INTERFACE_WIFI_STA},
+        ),
+        (
+            ["ext_eth", "ext_radio"],
+            {"ethernet": {}},
+            {"ext_eth", "ext_radio", INTERFACE_ETHERNET},
+        ),
+    ],
+)
+def test_configured_interfaces_includes_external(
+    external: list[str], config: ConfigType, expected: set[str]
+) -> None:
+    """configured_interfaces() includes registered external interfaces."""
+    for name in external:
+        register_external_interface_type(name)({})
+    CORE.config = config
+    assert configured_interfaces() == expected
+
+
+def test_final_validate_defaults_ipv4_true_with_external_interface(
+    set_core_config: SetCoreConfigCallable,
+) -> None:
+    """_final_validate() defaults IPv4 to True when an external interface is registered."""
+    set_core_config(
+        PlatformFramework.HOST_NATIVE,
+        core_data={KEY_FRAMEWORK_VERSION: Version(0, 0, 0)},
+        full_config={
+            "esphome": {"name": "test"},
+            "host": {},
+            "network": {CONF_ENABLE_IPV6: True},
+        },
+    )
+    request_ipv4_off("openthread")({})
+    register_external_interface_type("ext_eth")({})
+    config: ConfigType = {CONF_ENABLE_IPV6: True}
+    _final_validate(config)
+    assert config[CONF_ENABLE_IPV4] is True
+
+
+def test_register_external_interface_emits_slot_and_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """register_external_interface() increments the slot counter and emits registration."""
+    import esphome.codegen as cg
+
+    added: list[object] = []
+    monkeypatch.setattr(cg, "add", added.append)
+    register_external_interface(cg.MockObj("my_ext_iface_1"))
+    register_external_interface(cg.MockObj("my_ext_iface_2"))
+    CORE.flush_tasks()
+    assert _define_value("NETWORK_EXTERNAL_INTERFACE_COUNT") == "2"
+    assert [str(stmt) for stmt in added] == [
+        "network::register_external_interface(my_ext_iface_1)",
+        "network::register_external_interface(my_ext_iface_2)",
+    ]
+
+
+def test_unused_external_interface_emits_no_count_define() -> None:
+    """Builds without register_external_interface() emit no NETWORK_EXTERNAL_INTERFACE_COUNT define."""
+    CORE.flush_tasks()
+    assert _define_value("NETWORK_EXTERNAL_INTERFACE_COUNT") is None
